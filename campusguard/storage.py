@@ -7,7 +7,8 @@ from pathlib import Path
 
 from . import codec as c
 
-VERSIONS = {"control": 4101, "gateway": 4201}
+VERSIONS = {"control": 4102, "gateway": 4202}
+LEGACY_VERSIONS = {"control": (4101,), "gateway": (4201,)}
 
 
 @dataclass(frozen=True)
@@ -49,15 +50,29 @@ class Storage:
         db = self.connect(create=True)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, self.version}:
+            if version not in {0, self.version, *LEGACY_VERSIONS[self.role]}:
                 raise c.Rejected("wrong_database", "该路径不是对应角色的数据库")
             db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("BEGIN IMMEDIATE;")
+            if version in LEGACY_VERSIONS[self.role]:
+                for statement in self._migrations(self.role, version, db):
+                    db.execute(statement)
             sql = Path(__file__).with_name(self.role).joinpath("schema.sql").read_text(encoding="utf-8")
-            db.executescript("BEGIN IMMEDIATE;\n" + sql)
+            db.executescript(sql)
             db.execute(f"PRAGMA user_version={self.version}")
             db.commit()
         finally:
             db.close()
+
+    @staticmethod
+    def _migrations(role: str, version: int, db) -> tuple[str, ...]:
+        if role == "control" and version == 4101:
+            existing = {row[1] for row in db.execute("PRAGMA table_info(receipt)")}
+            statements = []
+            if "seal_id" not in existing:
+                statements.append("ALTER TABLE receipt ADD COLUMN seal_id INTEGER")
+            return tuple(statements)
+        return ()
 
     @contextmanager
     def transact(self, now: int, *, writable: bool = True):

@@ -33,7 +33,7 @@ def pending_status(plan, now: int) -> str | None:
 def last_heartbeat(tx: Tx, code: str):
     item = tx.one(
         "SELECT claimed_at,received_at,sequence,response FROM receipt WHERE gateway=? AND kind='heartbeat' "
-        "ORDER BY sequence DESC LIMIT 1",
+        "AND seal_id IS NULL ORDER BY sequence DESC LIMIT 1",
         (code,),
     )
     if item is None:
@@ -128,6 +128,15 @@ def explain(tx: Tx, code: str, sequence: int) -> dict:
     if row is None:
         raise c.missing("收录报文")
     response = unpack(row["response"])
+    if row["seal_id"] is not None:
+        findings = tx.rows("SELECT id,code,state FROM finding WHERE gateway=? AND sequence=? ORDER BY id",
+                           (code, sequence))
+        return {
+            "sequence": sequence, "kind": row["kind"], "observed_at": row["claimed_at"],
+            "recorded_at": row["received_at"], "basis": "sealed", "seal_id": row["seal_id"],
+            "generation": response.get("generation", 0), "state": response["state"],
+            "findings": [dict(finding) for finding in findings],
+        }
     if row["kind"] == "ack":
         generation = response["generation"]
         delivery = releases.deployment(tx, code, generation)
@@ -159,11 +168,12 @@ def chain(tx: Tx, code: str, generation: int) -> dict:
     statement = None
     if installed["receipt_sequence"] is not None:
         received = tx.one(
-            "SELECT sequence,claimed_at,received_at,response FROM receipt WHERE gateway=? AND sequence=?",
+            "SELECT sequence,claimed_at,received_at,response,seal_id FROM receipt WHERE gateway=? AND sequence=?",
             (code, installed["receipt_sequence"]),
         )
         statement = {
             **dict(received), "response": unpack(received["response"]),
+            "basis": "sealed" if received["seal_id"] is not None else "online",
         }
     return {
         "delivery": releases.plan_view(installed),

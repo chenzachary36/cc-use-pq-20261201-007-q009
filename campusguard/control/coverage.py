@@ -77,13 +77,21 @@ def arrival_progress(tx: Tx, code: str, after: int, through: int | None, limit: 
     if boundary < after:
         raise c.bad("结束序号不能小于开始序号")
     rows = tx.rows(
-        "SELECT sequence,kind,claimed_at,received_at,response FROM receipt WHERE gateway=? "
+        "SELECT sequence,kind,claimed_at,received_at,response,fingerprint,seal_id FROM receipt WHERE gateway=? "
         "AND sequence>? AND sequence<=? ORDER BY sequence LIMIT ?",
         (code, after, boundary, limit + 1),
     )
     items = []
     for receipt in rows[:limit]:
         outcome = unpack(receipt["response"])
+        if receipt["seal_id"] is not None:
+            items.append({
+                "sequence": receipt["sequence"], "kind": receipt["kind"], "observed_at": receipt["claimed_at"],
+                "received_at": receipt["received_at"], "delay_seconds": receipt["received_at"] - receipt["claimed_at"],
+                "state": "sealed", "basis": "sealed", "seal_id": receipt["seal_id"],
+                "fingerprint": receipt["fingerprint"],
+            })
+            continue
         items.append({
             "sequence": receipt["sequence"], "kind": receipt["kind"], "observed_at": receipt["claimed_at"],
             "received_at": receipt["received_at"], "delay_seconds": receipt["received_at"] - receipt["claimed_at"],

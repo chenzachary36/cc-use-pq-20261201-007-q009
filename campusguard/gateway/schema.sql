@@ -36,3 +36,10 @@ CREATE TABLE IF NOT EXISTS outbox (
     envelope TEXT NOT NULL,
     fingerprint TEXT NOT NULL UNIQUE
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS sealed_ledger (
+    sequence INTEGER PRIMARY KEY,
+    fingerprint TEXT NOT NULL UNIQUE,
+    seal_id INTEGER NOT NULL,
+    confirmed_at INTEGER NOT NULL
+) STRICT;

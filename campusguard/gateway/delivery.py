@@ -116,7 +116,16 @@ def outbox(tx: Tx, key: bytes, limit: int) -> dict:
 
 
 def receipt_item(value):
-    return c.object_of(value, {"sequence": c.seq, "fingerprint": c.hexdigest})
+    item = c.object_of(value, {
+        "sequence": c.seq, "fingerprint": c.hexdigest,
+        "basis": c.Optional(c.choice("online", "sealed"), "online"),
+        "seal_id": c.Optional(c.nullable(c.seq), None),
+    })
+    if item["basis"] == "sealed" and item["seal_id"] is None:
+        raise c.bad("封存凭证必须附带封存批次编号")
+    if item["basis"] == "online" and item["seal_id"] is not None:
+        raise c.bad("在线收录凭证不能附带封存批次编号")
+    return item
 
 
 def synchronize(tx: Tx, signed, key: bytes) -> dict:
@@ -129,16 +138,53 @@ def synchronize(tx: Tx, signed, key: bytes) -> dict:
     if batch["gateway"] != node["code"]:
         raise c.Rejected("wrong_gateway", "收录凭证不属于此网关")
     confirmed = node["acknowledged"]
+    online_confirmed = 0
+    sealed_confirmed = 0
     for item in batch["receipts"]:
         sequence = item["sequence"]
-        if sequence <= confirmed:
-            continue
-        if sequence != confirmed + 1:
-            raise c.Rejected("confirmation_gap", "收录凭证未覆盖前面的待同步报文")
-        expected = tx.one("SELECT fingerprint FROM outbox WHERE sequence=?", (sequence,))
-        if expected is None or not hmac.compare_digest(expected["fingerprint"], item["fingerprint"]):
-            raise c.Rejected("confirmation_mismatch", "收录凭证与本地报文内容不匹配")
-        confirmed = sequence
-    tx.run("DELETE FROM outbox WHERE sequence<=?", (confirmed,))
+        already = sequence <= confirmed
+        if not already:
+            if sequence != confirmed + 1:
+                raise c.Rejected("confirmation_gap", "收录凭证未覆盖前面的待同步报文")
+        if item["basis"] == "sealed":
+            promised = tx.one("SELECT fingerprint FROM sealed_ledger WHERE sequence=?", (sequence,))
+            if promised is not None:
+                if not hmac.compare_digest(promised["fingerprint"], item["fingerprint"]):
+                    raise c.Rejected("confirmation_mismatch", "封存承诺与本地报文内容不匹配")
+            else:
+                expected = tx.one("SELECT fingerprint FROM outbox WHERE sequence=?", (sequence,))
+                if expected is not None and not hmac.compare_digest(expected["fingerprint"], item["fingerprint"]):
+                    raise c.Rejected("confirmation_mismatch", "封存凭证与本地报文内容不匹配")
+                # 若 outbox 已按在线确认清理，仍把封存承诺登记入台账，保留最少必要证据
+                tx.run("INSERT INTO sealed_ledger(sequence,fingerprint,seal_id,confirmed_at) VALUES (?,?,?,?)",
+                       (sequence, item["fingerprint"], item["seal_id"], tx.now))
+                if expected is not None:
+                    tx.run("DELETE FROM outbox WHERE sequence=?", (sequence,))
+                sealed_confirmed += 1
+        elif not already:
+            expected = tx.one("SELECT fingerprint FROM outbox WHERE sequence=?", (sequence,))
+            if expected is None or not hmac.compare_digest(expected["fingerprint"], item["fingerprint"]):
+                raise c.Rejected("confirmation_mismatch", "收录凭证与本地报文内容不匹配")
+            tx.run("DELETE FROM outbox WHERE sequence=?", (sequence,))
+            online_confirmed += 1
+        if not already:
+            confirmed = sequence
     tx.run("UPDATE appliance SET acknowledged=? WHERE id=1", (confirmed,))
-    return {"gateway": node["code"], "acknowledged": confirmed, "remaining": node["stream_head"] - confirmed}
+    return {
+        "gateway": node["code"], "acknowledged": confirmed,
+        "remaining": node["stream_head"] - confirmed,
+        "online_confirmed": online_confirmed, "sealed_confirmed": sealed_confirmed,
+    }
+
+
+def sealed_entries(tx: Tx, key: bytes, *, after: int, limit: int) -> dict:
+    node = verify_appliance(tx, key)
+    rows = tx.rows(
+        "SELECT sequence,fingerprint,seal_id,confirmed_at FROM sealed_ledger "
+        "WHERE sequence>? ORDER BY sequence LIMIT ?", (after, c.integer(1, 100)(limit) + 1),
+    )
+    entries = [dict(row) for row in rows[:limit]]
+    return {
+        "gateway": node["code"], "after": after, "entries": entries,
+        "next": entries[-1]["sequence"] if len(rows) > limit else None,
+    }

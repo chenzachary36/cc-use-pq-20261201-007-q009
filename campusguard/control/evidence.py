@@ -56,7 +56,10 @@ def classify_heartbeat(tx: Tx, gateway, event: dict) -> dict:
             "expected_generation": expected["generation"] if expected else 0,
             "reported_state": event["state"],
         })
-    return {"state": "drift" if drift else event["state"], "finding": finding}
+    return {
+        "state": "drift" if drift else event["state"], "finding": finding,
+        "expected_generation": expected["generation"] if expected else 0,
+    }
 
 
 def masked_source(address: str) -> str:
@@ -98,9 +101,13 @@ def stream_position(tx: Tx, gateway, packet: dict, fingerprint: str):
     sequence = packet["sequence"]
     code = gateway["code"]
     if sequence <= gateway["stream_head"]:
-        earlier = tx.one("SELECT fingerprint,response FROM receipt WHERE gateway=? AND sequence=?", (code, sequence))
+        earlier = tx.one(
+            "SELECT fingerprint,response,seal_id FROM receipt WHERE gateway=? AND sequence=?", (code, sequence),
+        )
         if earlier and earlier["fingerprint"] == fingerprint:
-            return {**unpack(earlier["response"]), "replayed": True}
+            basis = "sealed" if earlier["seal_id"] is not None else "online"
+            return {**unpack(earlier["response"]), "replayed": True, "basis": basis,
+                    "seal_id": earlier["seal_id"]}
         raise c.Rejected("sequence_conflict", "同一网关序号已被不同内容使用")
     if sequence != gateway["stream_head"] + 1:
         raise c.Rejected("sequence_gap", "报文序号有缺口，需先补传")
@@ -133,15 +140,25 @@ def receive_batch(tx: Tx, code: str, payload: object, key: bytes) -> dict:
             outcome = classify_flow(tx, gateway, event)
         answer = {
             "sequence": event["sequence"], "fingerprint": fingerprint,
-            "kind": event["kind"], "replayed": False, **outcome,
+            "kind": event["kind"], "replayed": False, "basis": "online", "seal_id": None, **outcome,
         }
-        tx.run("INSERT INTO receipt VALUES (?,?,?,?,?,?,?)",
-               (code, event["sequence"], event["at"], tx.now, fingerprint, event["kind"], c.dump(answer)))
+        tx.run("INSERT INTO receipt(gateway,sequence,claimed_at,received_at,fingerprint,kind,response,seal_id) "
+               "VALUES (?,?,?,?,?,?,?,NULL)",
+               (code, event["sequence"], event["at"], tx.now, fingerprint, event["kind"],
+                c.dump({key: value for key, value in answer.items() if key != "seal_id"})))
         tx.run("UPDATE gateway SET stream_head=?,last_observed=max(last_observed,?) WHERE code=?",
                (event["sequence"], event["at"], code))
         items.append(answer)
     confirmation = wire.send({
         "kind": "upload_confirmation", "gateway": code,
-        "receipts": [{key: row[key] for key in ("sequence", "fingerprint")} for row in items],
+        "receipts": [confirmation_item(row) for row in items],
     }, "controller", key)
     return {"gateway": code, "receipts": items, "confirmation": confirmation}
+
+
+def confirmation_item(row: dict) -> dict:
+    item = {"sequence": row["sequence"], "fingerprint": row["fingerprint"],
+            "basis": row.get("basis", "online")}
+    if row.get("seal_id") is not None:
+        item["seal_id"] = row["seal_id"]
+    return item

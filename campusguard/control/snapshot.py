@@ -9,8 +9,9 @@ from pathlib import Path
 
 from .. import codec as c
 from ..storage import VERSIONS, Storage, unpack
+from . import retention
 
-TRACKED_TABLES = ("gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding", "history", "review", "checkup")
+TRACKED_TABLES = ("gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding", "history", "review", "checkup", "seal")
 
 
 def verify(db: sqlite3.Connection) -> dict:
@@ -36,6 +37,25 @@ def verify(db: sqlite3.Connection) -> dict:
     ).fetchone()
     if broken is not None:
         raise c.Rejected("invalid_archive", "收录历史与网关序号有缺口")
+    broken = db.execute(
+        "SELECT r.gateway FROM receipt r WHERE r.seal_id IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM seal s WHERE s.gateway=r.gateway AND s.seal_id=r.seal_id) LIMIT 1",
+    ).fetchone()
+    if broken is not None:
+        raise c.Rejected("invalid_archive", "封存条目缺少对应封存批次")
+    for seal in db.execute("SELECT * FROM seal"):
+        entries = db.execute(
+            "SELECT sequence,fingerprint,response FROM receipt WHERE gateway=? AND seal_id=? ORDER BY sequence",
+            (seal["gateway"], seal["seal_id"]),
+        ).fetchall()
+        commitment = c.digest({
+            "gateway": seal["gateway"], "seal_id": seal["seal_id"],
+            "entries": [{"sequence": row["sequence"], "fingerprint": row["fingerprint"]} for row in entries],
+        })
+        if commitment != seal["commitment"] or len(entries) != seal["entry_count"]:
+            raise c.Rejected("invalid_archive", "封存承诺与最小化收录条目不一致")
+        if any(unpack(row["response"]).get("state") != retention.MINIMIZED_STATE for row in entries):
+            raise c.Rejected("invalid_archive", "封存批次中存在未最小化的收录裁决")
     for row in db.execute("SELECT body,digest FROM deployment"):
         if c.digest(unpack(row["body"])) != row["digest"]:
             raise c.Rejected("invalid_archive", "存档中存在摘要不一致的已下发策略")

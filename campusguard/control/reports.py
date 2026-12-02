@@ -47,20 +47,31 @@ def overview(tx: Tx, code: str, day_start: int, day_end: int) -> dict:
         "SELECT kind,count(*) AS n FROM receipt WHERE gateway=? AND claimed_at>=? AND claimed_at<? "
         "GROUP BY kind ORDER BY kind", (code, day_start, day_end),
     )
+    sealed = tx.one(
+        "SELECT count(*) AS n FROM receipt WHERE gateway=? AND claimed_at>=? AND claimed_at<? AND seal_id IS NOT NULL",
+        (code, day_start, day_end),
+    )["n"]
     return {
         "gateway": code, "sampled_at": tx.now, "needs_reconcile": bool(gateway["reconcile"]),
         "active_generation": gateway["active_plan"] or 0, "stream_head": gateway["stream_head"],
         "findings": [dict(row) for row in findings], "packets": [dict(row) for row in counts],
+        "sealed_packets": sealed,
     }
 
 
 def describe_receipt(tx: Tx, gateway: str, sequence: int) -> dict:
     row = tx.one(
-        "SELECT received_at,claimed_at,response FROM receipt WHERE gateway=? AND sequence=?",
+        "SELECT received_at,claimed_at,response,seal_id FROM receipt WHERE gateway=? AND sequence=?",
         (gateway, sequence),
     )
     if row is None:
         raise c.missing("收录报文")
+    if row["seal_id"] is not None:
+        return {
+            **unpack(row["response"]), "received_at": row["received_at"], "claimed_at": row["claimed_at"],
+            "basis": "sealed", "seal_id": row["seal_id"],
+        }
     return {
         **unpack(row["response"]), "received_at": row["received_at"], "claimed_at": row["claimed_at"],
+        "basis": "online",
     }

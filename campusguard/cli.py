@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import checkup, codec as c, courier_cli, wire
-from .control import catalog, coverage, evidence, inventory, ledger, preview, releases, reports, review, snapshot, triage, watch
+from .control import catalog, coverage, evidence, inventory, ledger, preview, releases, reports, retention, review, snapshot, triage, watch
 from .gateway import delivery, inspection
 from .storage import Storage
 
@@ -216,6 +216,15 @@ CONTROL = {
     "checkup-prune": Command(lambda t, a: checkup.prune(t, through=a.deadline, limit=a.limit),
                              "清理未得到答复且已过期的状态请求",
                              (flag("deadline", type=numeric(c.stamp)), LIMIT), True),
+    "seal-plan": Command(lambda t, a: retention.plan(t, a.code, limit=a.limit),
+                         "预演某台网关到期可最小化封存的收录区间", (CODE, LIMIT)),
+    "seal": Command(lambda t, a: retention.seal_batch(t, read(a.input)),
+                    "按网关封存已过审计期且无开放例外的收录裁决", (FILE,), True),
+    "seal-verify": Command(lambda t, a: retention.verify_seal(t, a.code, a.seal_id),
+                           "重新计算封存承诺并核对仍需取证的邻近条目",
+                           (CODE, flag("seal_id", type=numeric(c.seq)))),
+    "retention": Command(lambda t, a: retention.status(t, a.code),
+                         "列出网关已封存、仍在线与需另行取证的序号区间", (CODE,)),
     "audit": Command(inspect_history, "按控制端操作流水增量复核", (AFTER, THROUGH, LIMIT, flag("--subject", type=identifier))),
 }
 GATEWAY_COMMANDS = {
@@ -234,6 +243,8 @@ GATEWAY_COMMANDS = {
     "checkup-reply": Command(lambda t, a: checkup.respond(t, read(a.input), wire.read_key(a.key)),
                              "在当前网关签出与请求关联的状态证明", (FILE, KEY), True),
     "outbox": Command(dump_batches, "导出尚未确认收录的报文", (KEY, LIMIT)),
+    "sealed-ledger": Command(lambda t, a: delivery.sealed_entries(t, wire.read_key(a.key), after=a.after, limit=a.limit),
+                             "按序号查询依据封存承诺确认的本地报文", (KEY, AFTER, LIMIT)),
     "confirm": Command(confirm, "核验收录凭证并清理本地已上传报文", (KEY, FILE), True),
 }
 

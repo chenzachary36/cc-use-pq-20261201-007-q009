@@ -85,8 +85,25 @@ CREATE TABLE IF NOT EXISTS receipt (
     fingerprint TEXT NOT NULL,
     kind TEXT NOT NULL,
     response TEXT NOT NULL,
+    seal_id INTEGER,
     PRIMARY KEY(gateway,sequence)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS receipt_seal ON receipt(gateway, seal_id) WHERE seal_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS seal (
+    gateway TEXT NOT NULL REFERENCES gateway(code),
+    seal_id INTEGER NOT NULL,
+    sealed_at INTEGER NOT NULL,
+    first_sequence INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL,
+    entry_count INTEGER NOT NULL,
+    generations TEXT NOT NULL,
+    held_sequences TEXT NOT NULL,
+    commitment TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    PRIMARY KEY(gateway,seal_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS seal_by_gateway ON seal(gateway,seal_id);
 
 CREATE TABLE IF NOT EXISTS finding (
     id INTEGER PRIMARY KEY,
